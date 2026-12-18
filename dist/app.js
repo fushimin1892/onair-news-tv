@@ -268,6 +268,21 @@ function status(text,playing=false){
 let directVideo = null;
 let broadcasterFrame = null;
 let standby = null, standbyTimer = 0, standbySequence = 0;
+// ブラウザ版は、YouTube の局の今の生中継を Oracle の API に聞く（チャンネル指定の埋め込みは多くの局で断られるため）
+const LIVE_API = 'https://news.129-221-221-244.sslip.io/api/live?channel=';
+const liveLists = new Map();
+function findLive(station) {
+  const hit = liveLists.get(station.id);
+  if (hit && hit.until > Date.now()) return hit.list;
+  const list = fetch(LIVE_API + encodeURIComponent(station.channel), {signal: AbortSignal.timeout(8000)})
+    .then(r => r.ok ? r.json() : {videos: []})
+    .then(d => (Array.isArray(d.videos) ? d.videos : [])
+      .filter(v => /^[\w-]{11}$/.test(v?.id) && (!station.liveTitle || String(v.title).toLowerCase().includes(station.liveTitle.toLowerCase())))
+      .slice(0, 4).map(v => v.id))
+    .catch(() => []);
+  liveLists.set(station.id, {list, until: Date.now() + 120000});
+  return list;
+}
 function disposeStandby() {
   const old = standby;
   standby = null;
@@ -302,8 +317,8 @@ function prepareStation(station) {
     video.play().catch(()=>{if (standby===slot) disposeStandby();});
   } else if (bridge) {
     bridge.postMessage({action:'resolve',id:station.id,token:slot.token,refresh:false});
-  } else {
-    prepareYouTube(slot,[]);
+  } else if (station.channel) {
+    findLive(station).then(ids => {if (standby===slot) prepareYouTube(slot,ids);});
   }
 }
 function prepareYouTube(slot,streams) {
@@ -510,7 +525,18 @@ window.addEventListener('message',e=>{
 });
 
 function lookup(refresh) {
-  if (!bridge) {playNext();return;}
+  if (!bridge) {
+    const token = request;
+    startupTimer = setTimeout(()=>failed('配信先に応答がありません。再接続します。'),15000);
+    if (refresh) liveLists.delete(current.id);
+    (current.channel ? findLive(current) : Promise.resolve([])).then(ids => {
+      if (token !== request) return;
+      clearTimeout(startupTimer);
+      candidates = ids;
+      playNext();
+    });
+    return;
+  }
   startupTimer = setTimeout(()=>failed('配信先に応答がありません。再接続します。'),15000);
   bridge.postMessage({action:'resolve', id:current.id, token:request, refresh});
 }
@@ -607,6 +633,11 @@ function bindPlayer(slot=null) {
       if (embed !== frame || !expectedVideo) return;
       const id = e.target.getVideoData()?.video_id;
       if (expectedVideo !== 'live_stream' && id !== expectedVideo) return;
+      // API の一覧には終わった配信も入る。生中継でなければ次の候補へ
+      if (!bridge && expectedVideo !== 'live_stream' && e.target.getVideoData()?.isLive === false && e.target.getDuration() > 0) {
+        playNext();
+        return;
+      }
       switch (e.data) {
         case YT.PlayerState.PLAYING:
           $('startPlayback').hidden = true;
