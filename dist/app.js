@@ -268,17 +268,19 @@ function status(text,playing=false){
 let directVideo = null;
 let broadcasterFrame = null;
 let standby = null, standbyTimer = 0, standbySequence = 0;
+let endedVideo = null; // 候補のうち、終わった配信でいちばん新しいもの（今は放送していない局で再放送に使う）
 // ブラウザ版は、YouTube の局の今の生中継を Oracle の API に聞く（チャンネル指定の埋め込みは多くの局で断られるため）
 const LIVE_API = 'https://news.129-221-221-244.sslip.io/api/live?channel=';
 const liveLists = new Map();
 function findLive(station) {
   const hit = liveLists.get(station.id);
   if (hit && hit.until > Date.now()) return hit.list;
-  const list = fetch(LIVE_API + encodeURIComponent(station.channel), {signal: AbortSignal.timeout(8000)})
+  const list = fetch(LIVE_API + encodeURIComponent(station.channel), {signal: AbortSignal.timeout(12000)})
     .then(r => r.ok ? r.json() : {videos: []})
     .then(d => (Array.isArray(d.videos) ? d.videos : [])
-      .filter(v => /^[\w-]{11}$/.test(v?.id) && (!station.liveTitle || String(v.title).toLowerCase().includes(station.liveTitle.toLowerCase())))
-      .slice(0, 4).map(v => v.id))
+      // live は /live ページで放送中と分かったもの（題名の指定に合わなくても、その局の今の放送なので使う）
+      .filter(v => /^[\w-]{11}$/.test(v?.id) && (v.live === true || !station.liveTitle || String(v.title).toLowerCase().includes(station.liveTitle.toLowerCase())))
+      .slice(0, 5).map(v => v.id))
     .catch(() => []);
   liveLists.set(station.id, {list, until: Date.now() + 120000});
   return list;
@@ -432,6 +434,7 @@ function connect(refresh = false) {
   expectedVideo = null;
   candidates = [];
   tried = new Set();
+  endedVideo = null;
   refreshed = false;
   const slot = standby;
   if (slot?.station===current && (slot.video || (slot.frame && window.YT?.Player)) && !refresh) {
@@ -568,6 +571,8 @@ function playNext() {
     showLoading('配信先を再確認中');
     status('配信先を再確認中');
     lookup(true);
+  } else if (!bridge && endedVideo && !tried.has('replay:'+endedVideo)) {
+    playStream('replay:'+endedVideo);
   } else if (current.channel && (!bridge || !current.liveTitle) && !tried.has('live_stream')) {
     playStream('live_stream');
   } else {
@@ -634,7 +639,8 @@ function bindPlayer(slot=null) {
       const id = e.target.getVideoData()?.video_id;
       if (expectedVideo !== 'live_stream' && id !== expectedVideo) return;
       // API の一覧には終わった配信も入る。生中継でなければ次の候補へ
-      if (!bridge && expectedVideo !== 'live_stream' && e.target.getVideoData()?.isLive === false && e.target.getDuration() > 0) {
+      if (!bridge && expectedVideo !== 'live_stream' && !tried.has('replay:'+expectedVideo) && e.target.getVideoData()?.isLive === false && e.target.getDuration() > 0) {
+        endedVideo ??= expectedVideo;
         playNext();
         return;
       }
@@ -656,9 +662,9 @@ function bindPlayer(slot=null) {
           showLoading('読み込み中');
           status('読み込み中');
           clearTimeout(startupTimer);
+          // 始まらないまま（放送予定の待機所など）なら次の候補へ。候補が尽きれば playNext が再接続に回す
           startupTimer = setTimeout(() => {
-            if (embed === frame && !document.body.classList.contains('playing'))
-              failed('配信が途切れました。自動で再接続します。');
+            if (embed === frame && !document.body.classList.contains('playing')) playNext();
           }, 20000);
           break;
         case YT.PlayerState.ENDED:
