@@ -552,6 +552,8 @@ function failed(text) {
   if (current) {
     const seconds = retryDelay;
     retryDelay = Math.min(seconds * 2, 60);
+    // 3回続けてつながらない局は、待たせ続けずに状況を伝える（再接続は続ける）
+    if (seconds >= 20) showLoading('この局は今つながりません。ほかの局を選ぶか、このままお待ちください（自動で再接続します）。');
     status(seconds + '秒後に再接続');
     clearTimeout(retryTimer);
     retryTimer = setTimeout(() => connect(true), seconds * 1000);
